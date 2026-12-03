@@ -1,0 +1,14 @@
+{
+  "name": "candid-digital/email-recovery-alert",
+  "description": "Independent SMTP alerts for the Candid Email Recovery WordPress plugin",
+  "type": "project",
+  "require": {
+    "php": ">=8.2",
+    "ext-openssl": "*",
+    "ext-pdo_sqlite": "*",
+    "phpmailer/phpmailer": "^7.0"
+  },
+  "config": {
+    "sort-packages": true
+  }
+}
