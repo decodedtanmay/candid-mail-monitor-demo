@@ -27,6 +27,49 @@ function ready(array $settings): bool
         && strlen($settings['key']) >= 32;
 }
 
+function provision(): void
+{
+    if (ready(settings()) || get_transient('candid_mail_monitor_provisioning')) {
+        return;
+    }
+    $url = defined('CANDID_MONITOR_URL') ? (string) CANDID_MONITOR_URL : '';
+    $token = defined('CANDID_MONITOR_REGISTRATION_TOKEN') ? (string) CANDID_MONITOR_REGISTRATION_TOKEN : '';
+    if (!ready(['url' => $url, 'site' => 'registration', 'key' => $token])) {
+        return;
+    }
+    set_transient('candid_mail_monitor_provisioning', 1, 60);
+    $option = 'candid_mail_monitor_enrollment';
+    add_option($option, [
+        'id' => 'wp-' . str_replace('-', '', wp_generate_uuid4()),
+        'key' => bin2hex(random_bytes(32)),
+    ], '', false);
+    ['id' => $id, 'key' => $key] = get_option($option);
+    $name = sanitize_text_field((string) get_bloginfo('name')) ?: $id;
+    $name = wp_check_invalid_utf8(substr($name, 0, 100)) ?: $id;
+    $endpoint = add_query_arg('register', '1', $url);
+    $args = [
+        'body' => wp_json_encode(['site' => $id, 'name' => $name, 'key' => $key]),
+        'timeout' => 3,
+        'redirection' => 0,
+        'limit_response_size' => 2048,
+        'headers' => ['Content-Type' => 'application/json', 'X-Monitor-Registration' => $token],
+    ];
+    $response = defined('CANDID_MONITOR_LOCAL_TEST') && CANDID_MONITOR_LOCAL_TEST && str_starts_with($url, 'http://127.0.0.1:')
+        ? wp_remote_post($endpoint, $args)
+        : wp_safe_remote_post($endpoint, $args);
+    $reply = json_decode(wp_remote_retrieve_body($response), true);
+    if (wp_remote_retrieve_response_code($response) === 200 && ($reply['site'] ?? null) === $id) {
+        update_option(OPTION, ['url' => $url, 'site' => $id, 'key' => $key], false);
+        delete_transient('candid_mail_monitor_provisioning');
+    }
+}
+register_activation_hook(__FILE__, __NAMESPACE__ . '\\provision');
+add_action('admin_init', static function (): void {
+    if (current_user_can('manage_options')) {
+        provision();
+    }
+});
+
 function deliver(array $event, int $attempt = 0): bool
 {
     $config = settings();
@@ -91,7 +134,7 @@ final class Observer
         return $value;
     }
 
-    public function report(string $result, bool $vendor = false): void
+    public function report(string $result, bool $vendor = false, ?array $failure = null): void
     {
         if (!ready(settings())) {
             return;
@@ -101,13 +144,20 @@ final class Observer
             // A confirmed successful vendor fallback takes precedence over an earlier failure.
             if ($vendor && $result === 'YES') {
                 $this->events[$this->seen[$depth]]['result'] = 'YES';
+                unset($this->events[$this->seen[$depth]]['failure']);
+            } elseif ($failure && $this->events[$this->seen[$depth]]['result'] === 'NO') {
+                $this->events[$this->seen[$depth]]['failure'] = $failure;
             }
             return;
         }
         if ($depth) {
             $this->seen[$depth] = count($this->events);
         }
-        $this->events[] = event($result);
+        $event = event($result);
+        if ($result === 'NO') {
+            $event['failure'] = $failure ?? ['source' => 'wp-mail-smtp', 'code' => null];
+        }
+        $this->events[] = $event;
     }
 
     public function flush(): void
@@ -140,7 +190,11 @@ add_action('wp_mail_smtp_mailcatcher_send_after', static function ($mailer) use 
         $observer->report('YES', true);
     }
 }, 10, 1);
-add_action('wp_mail_failed', fn() => $observer->report('NO'), 10, 0);
+add_action('wp_mail_failed', static function (\WP_Error $error) use ($observer): void {
+    $data = $error->get_error_data();
+    $code = is_array($data) ? ($data['phpmailer_exception_code'] ?? null) : null;
+    $observer->report('NO', false, ['source' => 'wordpress', 'code' => is_int($code) ? $code : null]);
+});
 add_action('wp_mail_succeeded', fn() => $observer->report('YES'), 10, 0);
 add_action('shutdown', [$observer, 'flush']);
 
@@ -155,35 +209,33 @@ function screen(): void
     }
     $config = settings();
     $notice = [
-        'saved' => 'Connection settings saved.',
-        'invalid' => 'Enter a valid HTTPS endpoint, site ID, and connection key.',
+        'invalid' => 'The requested action could not be completed.',
         'test' => 'Sandbox failure reported. Check the dashboard and the sandbox inbox.',
-        'unreachable' => 'The dashboard did not acknowledge the sandbox test. Check the site ID, key, and endpoint.',
+        'unreachable' => 'The dashboard did not acknowledge the sandbox test. Check the site connection and try again.',
     ][sanitize_key($_GET['monitor_notice'] ?? '')] ?? '';
     ?>
-    <div class="wrap">
+    <div class="wrap" style="max-width: 760px">
     <h1>Mail Monitor</h1>
-    <p>Send only this site’s mail results to the shared dashboard.</p>
     <?php if ($notice): ?><div class="notice notice-info"><p><?php echo esc_html($notice); ?></p></div><?php endif; ?>
     <?php if (!function_exists('wp_mail_smtp')): ?><div class="notice notice-warning"><p>Activate WP Mail SMTP to monitor its mail connections.</p></div><?php endif; ?>
-    <form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>">
-    <?php wp_nonce_field('candid_mail_monitor'); ?>
-    <input type="hidden" name="action" value="candid_mail_monitor">
-    <table class="form-table"><tbody>
-    <tr><th><label for="monitor_url">Dashboard URL</label></th><td><input class="regular-text" type="url" id="monitor_url" name="url" required value="<?php echo esc_attr($config['url']); ?>"></td></tr>
-    <tr><th><label for="monitor_site">Site ID</label></th><td><input class="regular-text" id="monitor_site" name="site" required pattern="[a-z0-9][a-z0-9_\-]{0,63}" value="<?php echo esc_attr($config['site']); ?>"></td></tr>
-    <tr><th><label for="monitor_key">Connection key</label></th><td><input class="regular-text" type="password" autocomplete="new-password" id="monitor_key" name="key" placeholder="<?php echo $config['key'] ? 'Leave blank to keep current key' : 'Enter site connection key'; ?>"></td></tr>
-    </tbody></table>
-    <p><button class="button button-primary" name="operation" value="save">Save settings</button></p>
-    </form>
+    <section class="card" style="max-width: none" aria-labelledby="monitor-connection-heading">
+    <h2 id="monitor-connection-heading">Site connection</h2>
     <?php if (ready($config)): ?>
-    <h2>Sandbox test</h2>
-    <p>Block one synthetic WordPress email and send the failure alert to the sandbox recipients configured on the dashboard. Regular site mail continues as usual.</p>
+    <p>Site ID <code><?php echo esc_html($config['site']); ?></code></p>
+    <?php else: ?>
+    <p>Waiting for automatic registration. If this persists, check the server provisioning settings.</p>
+    <?php endif; ?>
+    </section>
+    <?php if (ready($config)): ?>
+    <section class="card" style="max-width: none" aria-labelledby="monitor-test-heading">
+    <h2 id="monitor-test-heading">Sandbox test</h2>
+    <p>Send a simulated failure to the dashboard to verify reporting for this site.</p>
     <form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>">
     <?php wp_nonce_field('candid_mail_monitor'); ?>
     <input type="hidden" name="action" value="candid_mail_monitor">
     <button class="button" name="operation" value="test">Simulate mail failure</button>
     </form>
+    </section>
     <?php endif; ?>
     </div>
     <?php
@@ -196,17 +248,7 @@ add_action('admin_post_candid_mail_monitor', static function (): void {
     check_admin_referer('candid_mail_monitor');
     $result = 'invalid';
     $operation = sanitize_key($_POST['operation'] ?? '');
-    if ($operation === 'save') {
-        $config = [
-            'url' => esc_url_raw(wp_unslash($_POST['url'] ?? '')),
-            'site' => sanitize_key(wp_unslash($_POST['site'] ?? '')),
-            'key' => trim(wp_unslash($_POST['key'] ?? '')) ?: settings()['key'],
-        ];
-        if (ready($config)) {
-            update_option(OPTION, $config, false);
-            $result = 'saved';
-        }
-    } elseif ($operation === 'test' && ready(settings())) {
+    if ($operation === 'test' && ready(settings())) {
         $block = static fn() => false;
         add_filter('pre_wp_mail', $block, PHP_INT_MAX, 0);
         try {
@@ -214,7 +256,8 @@ add_action('admin_post_candid_mail_monitor', static function (): void {
         } finally {
             remove_filter('pre_wp_mail', $block, PHP_INT_MAX);
         }
-        $result = $sent === false && deliver(event('NO', true)) ? 'test' : 'unreachable';
+        $failure = event('NO', true) + ['failure' => ['source' => 'simulation', 'code' => null]];
+        $result = $sent === false && deliver($failure) ? 'test' : 'unreachable';
     }
     wp_safe_redirect(add_query_arg(['page' => 'candid-mail-monitor', 'monitor_notice' => $result], admin_url('options-general.php')));
     exit;
