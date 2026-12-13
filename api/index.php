@@ -336,9 +336,11 @@ try {
         $view = $sandbox ? 'sandbox' : 'live';
         $historyFilter = ' FROM events WHERE sandbox=? AND sent_at>=?' . ($site !== '' ? ' AND site=?' : '');
         $historyParams = $site !== '' ? [(int) $sandbox, $since, $site] : [(int) $sandbox, $since];
-        $count = $db->prepare('SELECT COUNT(*)' . $historyFilter);
+        $count = $db->prepare("SELECT COUNT(*) AS total, COUNT(CASE WHEN result='NO' THEN 1 END) AS failures" . $historyFilter);
         $count->execute($historyParams);
-        $totalResults = (int) $count->fetchColumn();
+        $totals = $count->fetch(PDO::FETCH_ASSOC);
+        $totalResults = (int) $totals['total'];
+        $failedResults = (int) $totals['failures'];
         $pageSize = 25;
         $lastPage = max(1, (int) ceil($totalResults / $pageSize));
         $requestedPage = filter_var($_GET['page'] ?? 1, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
@@ -362,82 +364,206 @@ try {
 ?>
 <!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>WordPress Mail Monitor</title>
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mail Monitor</title>
 <style>
-:root{color-scheme:light;--ink:#172630;--muted:#4d6471;--line:#d7e1e6;--bg:#f4f8fa;--action:#005b48;--bad:#a32229}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:1rem/1.5 system-ui,sans-serif}main{max-width:1080px;margin:auto;padding:30px 18px 52px}
-h1{font-size:clamp(1.8rem,5vw,2.5rem);line-height:1.1;letter-spacing:-.045em;margin:5px 0 10px}
-h2{font-size:1.22rem;margin:0 0 8px}p{margin:0 0 12px}.muted{color:var(--muted)}.top,.bar{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap}
-a{color:var(--action)}button,.link{font:inherit;background:#fff;border:1px solid #9bb1b4;border-radius:6px;padding:7px 12px;color:var(--action);cursor:pointer;text-decoration:none}
-.primary,[aria-current=page]{background:var(--action);border-color:var(--action);color:#fff}label{display:block;font-weight:650}input,select,textarea{font:inherit;width:100%;padding:7px;border:1px solid #a4b5bf;border-radius:5px;background:white;color:var(--ink)}
-textarea{min-height:100px}section,.card{background:white;border:1px solid var(--line);border-radius:10px;padding:16px;margin-top:15px}
-.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:9px;margin-bottom:16px}.card{margin-top:0}.card p{margin:0}.badge{font-weight:700;color:var(--action)}.bad{color:var(--bad)}
-nav{display:flex;gap:8px;margin:16px 0}.notice{padding:8px 12px;background:#e3f0ec;border-radius:6px;margin:10px 0}.scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;text-align:left;min-width:560px}th,td{padding:9px;border-bottom:1px solid var(--line)}th{font-size:.9rem;color:var(--muted)}.fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;margin:10px 0}.login{max-width:440px;margin:36px auto}.login input{margin:5px 0 12px}.filter{display:flex;align-items:end;gap:6px}.filter select{min-width:150px}
-.top{align-items:center;padding:10px 0 18px;border-bottom:1px solid var(--line)}
-.top p{margin-bottom:0}
-section,.card{border-radius:14px;padding:clamp(15px,3vw,24px)}
-.notice{border:1px solid #b7d6ca}
-.card h2{overflow-wrap:anywhere}
-th{background:var(--bg)}
-tbody tr:hover{background:#f8fcfb}
-.pagination{align-items:center;justify-content:flex-end;flex-wrap:wrap;margin-bottom:0}
-.pagination p{margin:0}
-button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid var(--action);outline-offset:2px}
-</style></head>
-<body><main>
+:root{color-scheme:light;--ink:#17243a;--muted:#506078;--line:#dfe6ef;--paper:#fff;--bg:#f1f4f8;--blue:#174fac;--nav:#142641;--good:#12624b;--bad:#992d33}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font: .9375rem/1.5 system-ui,sans-serif;min-height:100vh}
+h1,h2,h3,p{margin:0}
+h1,h2,h3{line-height:1.15;letter-spacing:-.035em}
+h1{font-size:clamp(2rem,5vw,3rem)}
+h2{font-size:1.25rem}
+a{color:var(--blue)}
+button,.control{display:inline-flex;align-items:center;justify-content:center;min-height:2.5rem;padding:.4rem .75rem;border:1px solid #bac8db;border-radius:.5rem;color:var(--blue);background:#fff;font:inherit;font-weight:650;text-decoration:none;cursor:pointer}
+button:hover,.control:hover{background:#edf4ff}
+.primary{background:var(--blue);color:#fff;border-color:var(--blue)}
+.primary:hover{background:#143f85}
+:focus-visible{outline:3px solid #3e8bd8;outline-offset:2px}
+label{display:block;margin-bottom:.3rem;font-size:.82rem;font-weight:670}
+input,select,textarea{min-height:2.5rem;padding:.45rem .65rem;border:1px solid #bac8db;border-radius:.5rem;color:inherit;background:#fff;font:inherit}
+input,textarea{width:100%}
+textarea{min-height:5.75rem;resize:vertical}
+.muted{color:var(--muted)}
+.shell{display:grid;grid-template-columns:clamp(11rem,19vw,15rem) minmax(0,1fr);min-height:100vh}
+.rail{background:var(--nav);color:#fff;padding:2rem clamp(.85rem,3vw,1.65rem);display:flex;flex-direction:column;gap:2rem}
+.brand{display:flex;gap:.65rem;align-items:center;font-weight:740;line-height:1.15}
+.brand-mark{width:2.1rem;aspect-ratio:1;display:grid;place-items:center;border-radius:.45rem;background:#d6e9ff;color:#163d72;font-size:1.2rem}
+.rail nav{display:grid;gap:.45rem}
+.rail nav a,.rail .logout{padding:.55rem .7rem;border-radius:.45rem;color:#e0eaff;text-decoration:none;border:1px solid transparent}
+.rail nav a:hover,.rail .logout:hover{background:#223a5c}
+.rail nav a[aria-current=page]{background:#e7efff;color:#153e7c;font-weight:680}
+.rail .logout{background:transparent}
+.rail form{margin-top:auto}
+.workspace{width:100%;max-width:88rem;padding:clamp(1rem,4vw,3.1rem);display:grid;gap:1.15rem;align-content:start;min-width:0}
+.page-title p{margin-top:.45rem}
+.metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));background:var(--paper);border:1px solid var(--line);border-radius:.8rem}
+.metric{padding:clamp(.6rem,2.6vw,1.2rem)}
+.metric + .metric{border-left:1px solid var(--line)}
+.metric b{display:block;font-size:clamp(1.4rem,3.5vw,2rem);letter-spacing:-.04em;line-height:1.1;font-variant-numeric:tabular-nums}
+.metric span{color:var(--muted);font-size:.8rem}
+.panel{background:var(--paper);border:1px solid var(--line);border-radius:.8rem;min-width:0}
+.panel-head{padding:1rem 1.2rem;display:flex;flex-wrap:wrap;gap:.7rem;justify-content:space-between;align-items:end}
+.panel-head p{margin-top:.25rem;font-size:.85rem}
+.filter{display:flex;gap:.5rem;align-items:end;flex-wrap:wrap}
+.filter select{max-width:13rem;width:100%;min-width:8rem}
+.scroll{overflow:auto;max-height:clamp(18rem,48vh,34rem)}
+table{width:100%;min-width:44rem;border-collapse:collapse;text-align:left;font-size:.875rem}
+th,td{padding:.68rem .8rem;border-bottom:1px solid var(--line);vertical-align:top}
+th:first-child,td:first-child{padding-left:1.2rem}
+thead th{position:sticky;top:0;background:#f2f6fc;color:#435570;font-size:.78rem;z-index:1}
+tbody tr:hover{background:#f6f9ff}
+time{white-space:nowrap;font-variant-numeric:tabular-nums}
+.badge{display:inline-flex;gap:.32rem;align-items:center;white-space:nowrap;border-radius:20rem;padding:.14rem .48rem;background:#eff2f6;color:#465873;font-size:.76rem;font-weight:670}
+.badge::before{content:"";width:.36rem;height:.36rem;border-radius:50%;background:currentColor}
+.good{background:#e8f6ef;color:var(--good)}
+.bad{background:#fbecee;color:var(--bad)}
+.empty,.notice{padding:.8rem 1.2rem}
+.notice{background:#eaf2ff;border-radius:.5rem;color:#1d416f}
+.secondary-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:1.15rem}
+.site-list{list-style:none;padding:0;margin:0}
+.site-list li{display:flex;justify-content:space-between;align-items:center;gap:.5rem;padding:.7rem 1.2rem;border-top:1px solid var(--line);overflow-wrap:anywhere}
+.site-list small{display:block}
+.alert-form{padding:0 1.2rem 1rem}
+.alert-form button{margin-top:.6rem}
+.alert-form .notice{margin-bottom:.7rem}
+.pagination{padding:.75rem 1.2rem;display:flex;gap:.45rem;align-items:center;flex-wrap:wrap}
+.pagination p{margin-right:auto}
+.pagination .control{min-height:2.2rem}
+.login-wrap{min-height:100vh;display:grid;place-items:center;padding:1rem;background:linear-gradient(148deg,#142641 0 50%,var(--bg) 50% 100%)}
+.login{width:min(100%,28rem);padding:clamp(1.2rem,4vw,2.1rem);box-shadow:0 15px 52px #10264226}
+.login h1{margin:.85rem 0 .35rem;font-size:2rem}
+.login form{margin-top:1.2rem}
+.login input{margin-bottom:.8rem}
+.login .notice{margin-top:.7rem}
+@media(max-width:56rem){.shell{display:block}.rail{padding:.75rem 1rem;gap:.65rem;flex-direction:row;flex-wrap:wrap;align-items:center}.rail nav{display:flex;order:3;width:100%;flex-wrap:wrap}.rail form{margin:0 0 0 auto}}
+@media(max-width:40rem){
+    .secondary-grid{grid-template-columns:1fr}
+    .metrics .metric span{display:block}
+    .panel-head{align-items:start}
+    .site-list li{flex-wrap:wrap}
+    .scroll{max-height:31rem}
+    table,tbody{display:block;min-width:0}
+    thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+    tbody tr{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.28rem .65rem;padding:.75rem 1.2rem;border-top:1px solid var(--line)}
+    tbody td,tbody td:first-child{padding:0;border:0;overflow-wrap:anywhere}
+    .event-time{grid-column:1 / -1;font-size:.78rem;color:var(--muted)}
+    .event-note{grid-column:1 / -1}
+}
+</style>
+</head>
+<body>
 <?php if (!$loggedIn): ?>
-<section class="login"><h1>WordPress Mail Monitor</h1><p class="muted">Sign in to view site status and manage alerts.</p>
-<?php if ($message !== ''): ?><p role="alert"><?php echo e($message); ?></p><?php endif; ?>
-<form method="post"><input type="hidden" name="csrf" value="<?php echo e($csrf); ?>"><label for="password">Dashboard password</label><input type="password" required name="password" id="password" autocomplete="current-password"><button class="primary" name="action" value="login">Sign in</button></form>
+<main class="login-wrap">
+<section class="login panel" aria-labelledby="login-title">
+    <span class="brand-mark" aria-hidden="true">✉</span>
+    <h1 id="login-title">Mail Monitor</h1>
+    <p class="muted">Sign in to review mail delivery and manage alerts.</p>
+    <?php if ($message !== ''): ?><p class="notice" role="alert"><?= e($message) ?></p><?php endif; ?>
+    <form method="post">
+        <input type="hidden" name="csrf" value="<?= e($csrf) ?>">
+        <label for="password">Dashboard password</label>
+        <input type="password" required name="password" id="password" autocomplete="current-password">
+        <button class="primary" name="action" value="login">Sign in</button>
+    </form>
 </section>
+</main>
 <?php else: ?>
-<header class="top"><div><h1>WordPress Mail Monitor</h1><p class="muted">See which sites reported a successful or failed send.</p></div>
-<form method="post"><input type="hidden" name="csrf" value="<?php echo e($csrf); ?>"><button name="action" value="logout">Sign out</button></form></header>
-<nav aria-label="Send history mode"><a class="link" href="?view=live"<?php echo !$sandbox ? ' aria-current="page"' : ''; ?>>Live mail</a><a class="link" href="?view=sandbox"<?php echo $sandbox ? ' aria-current="page"' : ''; ?>>Sandbox tests</a></nav>
-<?php if ($message !== ''): ?><p class="notice" role="status"><?php echo e($message); ?></p><?php endif; ?>
-<div class="cards">
-<?php foreach ($sites as $id => $record):
-    $recent->execute([$id, (int) $sandbox, $since]);
-    $state = $recent->fetch(PDO::FETCH_ASSOC);
-    $recent->closeCursor();
-    $lastLabel = $state ? ($state['result'] === 'YES' ? 'Last send succeeded' : 'Last send failed') : 'No results yet';
-?>
-<div class="card"><h2><?php echo e($record['name']); ?></h2><p class="badge <?php echo ($state['result'] ?? '') === 'NO' ? 'bad' : ''; ?>"><?php echo e($lastLabel); ?></p>
-<p class="muted"><?php echo $state ? e(india_time((int) $state['sent_at'])) : 'Waiting for this site to report.'; ?></p></div>
-<?php endforeach; ?>
+<div class="shell">
+<aside class="rail">
+    <div class="brand"><span class="brand-mark" aria-hidden="true">✉</span>Mail Monitor</div>
+    <nav aria-label="Mail Monitor">
+        <a href="?view=live"<?= !$sandbox ? ' aria-current="page"' : '' ?>>Live mail</a>
+        <a href="?view=sandbox"<?= $sandbox ? ' aria-current="page"' : '' ?>>Sandbox tests</a>
+        <a href="#alerts">Alert recipients</a>
+    </nav>
+    <form method="post"><input type="hidden" name="csrf" value="<?= e($csrf) ?>"><button class="logout" name="action" value="logout">Sign out</button></form>
+</aside>
+<main class="workspace">
+    <header class="page-title">
+        <h1><?= $sandbox ? 'Sandbox tests' : 'Live mail' ?></h1>
+        <p class="muted"><?= $sandbox ? 'Review simulated failures and their alert status.' : 'Review mail results across your connected sites.' ?></p>
+    </header>
+    <?php if ($message !== ''): ?><p class="notice" role="status"><?= e($message) ?></p><?php endif; ?>
+    <div class="metrics" aria-label="Send history totals for the last 30 days">
+        <div class="metric"><b><?= $totalResults ?></b><span>Reports</span></div>
+        <div class="metric"><b><?= $totalResults - $failedResults ?></b><span>Succeeded</span></div>
+        <div class="metric"><b><?= $failedResults ?></b><span>Failed</span></div>
+    </div>
+    <section class="panel" aria-labelledby="history-title">
+        <div class="panel-head">
+            <div><h2 id="history-title">Send history</h2><p class="muted">Last 30 days</p></div>
+            <form method="get" class="filter">
+                <input type="hidden" name="view" value="<?= e($view) ?>">
+                <div><label for="site">Site</label><select name="site" id="site"><option value="">All sites</option>
+                <?php foreach ($sites as $id => $record): ?><option value="<?= e($id) ?>"<?= $site === $id ? ' selected' : '' ?>><?= e($record['name']) ?></option><?php endforeach; ?>
+                </select></div><button>Filter</button>
+            </form>
+        </div>
+        <?php if (!$history): ?>
+            <p class="empty muted">No reports for this view yet.</p>
+        <?php else: ?>
+        <?php $failureLabels = ['wordpress' => 'WordPress mail error', 'wp-mail-smtp' => 'WP Mail SMTP error', 'php-mailer' => 'PHP mailer error', 'simulation' => 'Simulated failure']; ?>
+        <div class="scroll" tabindex="0" aria-label="Scrollable send history">
+        <table role="table" aria-labelledby="history-title">
+            <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Time (IST)</th><th role="columnheader" scope="col">Site</th><th role="columnheader" scope="col">Result</th><th role="columnheader" scope="col">Failure details</th><th role="columnheader" scope="col">Alert</th></tr></thead>
+            <tbody role="rowgroup">
+            <?php foreach ($history as $row):
+                $failed = $row['result'] === 'NO';
+                $failureLabel = $failureLabels[$row['failure_source'] ?? ''] ?? ($failed ? 'Details unavailable' : '—');
+            ?>
+            <tr role="row">
+                <td role="cell" class="event-time"><time datetime="<?= e(gmdate(DATE_ATOM, intdiv((int) $row['sent_at'], 1000))) ?>"><?= e(india_time((int) $row['sent_at'])) ?></time></td>
+                <td role="cell"><?= e($sites[$row['site']]['name'] ?? $row['site']) ?></td>
+                <td role="cell"><span class="badge <?= $failed ? 'bad' : 'good' ?>"><?= $failed ? 'Failed' : 'Succeeded' ?></span></td>
+                <td role="cell" class="event-note"><?= e($failureLabel . ($row['failure_code'] !== null ? ' · code ' . $row['failure_code'] : '')) ?></td>
+                <td role="cell" class="muted event-note"><?= e($row['alert']) ?></td>
+            </tr>
+            <?php endforeach; ?>
+            </tbody>
+        </table>
+        </div>
+        <nav class="pagination" aria-label="Send history pagination">
+            <p class="muted"><?= $offset + 1 ?>–<?= $offset + count($history) ?> of <?= $totalResults ?></p>
+            <?php if ($page > 1): ?><a class="control" rel="prev" href="?<?= e(http_build_query(['view' => $view, 'site' => $site, 'page' => $page - 1])) ?>">Previous</a><?php endif; ?>
+            <?php if ($page < $lastPage): ?><a class="control" rel="next" href="?<?= e(http_build_query(['view' => $view, 'site' => $site, 'page' => $page + 1])) ?>">Next</a><?php endif; ?>
+        </nav>
+        <?php endif; ?>
+    </section>
+    <div class="secondary-grid">
+        <section class="panel" aria-labelledby="sites-title">
+            <div class="panel-head"><h2 id="sites-title">Connected sites</h2></div>
+            <?php if (!$sites): ?><p class="empty muted">No sites connected.</p><?php endif; ?>
+            <ul class="site-list">
+            <?php foreach ($sites as $id => $record):
+                $recent->execute([$id, (int) $sandbox, $since]);
+                $state = $recent->fetch(PDO::FETCH_ASSOC);
+                $recent->closeCursor();
+                $stateClass = $state ? ($state['result'] === 'YES' ? 'good' : 'bad') : '';
+            ?>
+            <li><div><strong><?= e($record['name']) ?></strong><?php if ($state): ?><small class="muted"><?= e(india_time((int) $state['sent_at'])) ?></small><?php endif; ?></div>
+                <span class="badge <?= $stateClass ?>"><?= $state ? ($state['result'] === 'YES' ? 'Last send succeeded' : 'Last send failed') : 'No reports' ?></span>
+            </li>
+            <?php endforeach; ?>
+            </ul>
+        </section>
+        <section class="panel" id="alerts" aria-labelledby="alerts-title">
+            <div class="panel-head"><div><h2 id="alerts-title">Alert recipients</h2><p class="muted">One list for live and sandbox alerts.</p></div></div>
+            <?php $liveRecipients = recipients($db, false); $sandboxRecipients = recipients($db, true); ?>
+            <form method="post" class="alert-form">
+                <?php if ($liveRecipients !== $sandboxRecipients): ?>
+                <p class="notice">Review the existing addresses before saving the shared list.</p>
+                <?php endif; ?>
+                <input type="hidden" name="csrf" value="<?= e($csrf) ?>">
+                <label for="alert_recipients">Email addresses, one per line</label>
+                <textarea name="alert_recipients" id="alert_recipients" placeholder="team@example.com"><?= e(implode("\n", $liveRecipients ?: $sandboxRecipients)) ?></textarea>
+                <button class="primary" name="action" value="recipients">Save recipients</button>
+            </form>
+        </section>
+    </div>
+</main>
 </div>
-<section><div class="bar"><div><h2>Send history</h2><p class="muted">Last 30 days</p></div>
-<form method="get" class="filter"><input type="hidden" name="view" value="<?php echo $sandbox ? 'sandbox' : 'live'; ?>"><div><label for="site">Site</label><select name="site" id="site"><option value="">All sites</option>
-<?php foreach ($sites as $id => $record): ?><option value="<?php echo e($id); ?>"<?php echo $site === $id ? ' selected' : ''; ?>><?php echo e($record['name']); ?></option><?php endforeach; ?></select></div><button>Filter</button></form></div>
-<?php if (!$history): ?><p>No reports for this view yet.</p>
-<?php else: ?><div class="scroll"><table><thead><tr><th scope="col">Time</th><th scope="col">Site</th><th scope="col">Send result</th><th scope="col">Failure details</th><th scope="col">Alert</th></tr></thead><tbody>
-<?php foreach ($history as $row): ?><tr><td><?php echo e(india_time((int) $row['sent_at'])); ?></td><td><?php echo e($sites[$row['site']]['name'] ?? $row['site']); ?></td>
-<td class="badge <?php echo $row['result'] === 'NO' ? 'bad' : ''; ?>"><?php echo $row['result'] === 'YES' ? 'YES · Success' : 'NO · Failed'; ?></td><td><?php
-$failureLabels = ['wordpress' => 'WordPress mail error', 'wp-mail-smtp' => 'WP Mail SMTP error',
-    'php-mailer' => 'PHP mailer error', 'simulation' => 'Simulated failure'];
-$label = $failureLabels[$row['failure_source']] ?? ($row['result'] === 'NO' ? 'Details unavailable' : '—');
-echo e($label . ($row['failure_code'] !== null ? ' · code ' . $row['failure_code'] : ''));
-?></td><td><?php echo e($row['alert']); ?></td></tr><?php endforeach; ?>
-</tbody></table></div>
-<nav class="pagination" aria-label="Send history pagination">
-<?php if ($page > 1): ?><a class="link" rel="prev" href="?<?php echo e(http_build_query(['view' => $view, 'site' => $site, 'page' => $page - 1])); ?>">Previous</a><?php endif; ?>
-<p class="muted"><?php echo $offset + 1; ?>–<?php echo $offset + count($history); ?> of <?php echo $totalResults; ?></p>
-<?php if ($page < $lastPage): ?><a class="link" rel="next" href="?<?php echo e(http_build_query(['view' => $view, 'site' => $site, 'page' => $page + 1])); ?>">Next</a><?php endif; ?>
-</nav>
-<?php endif; ?></section>
-<section id="alerts"><h2>Alert recipients</h2>
-<p class="muted">Use one list for live and sandbox alerts. Enter one email address per line.</p>
-<?php
-$liveRecipients = recipients($db, false);
-$sandboxRecipients = recipients($db, true);
-?>
-<?php if ($liveRecipients !== $sandboxRecipients): ?>
-<p class="notice">Existing live and sandbox lists are still active. This field shows the live list, or the sandbox list if the live list is empty. Review the addresses before saving the shared list.</p>
 <?php endif; ?>
-<form method="post"><input type="hidden" name="csrf" value="<?php echo e($csrf); ?>">
-<div class="fields"><div><label for="alert_recipients">Email addresses</label>
-<textarea name="alert_recipients" id="alert_recipients" placeholder="team@example.com"><?php echo e(implode("\n", $liveRecipients ?: $sandboxRecipients)); ?></textarea></div></div>
-<button class="primary" name="action" value="recipients">Save recipients</button></form></section>
-<?php endif; ?>
-</main></body></html>
+</body>
+</html>

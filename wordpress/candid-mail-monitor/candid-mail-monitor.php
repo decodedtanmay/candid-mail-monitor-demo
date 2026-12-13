@@ -208,35 +208,78 @@ function screen(): void
         return;
     }
     $config = settings();
+    $connected = ready($config);
+    $noticeKey = sanitize_key($_GET['monitor_notice'] ?? '');
     $notice = [
         'invalid' => 'The requested action could not be completed.',
-        'test' => 'Sandbox failure reported. Check the dashboard and the sandbox inbox.',
-        'unreachable' => 'The dashboard did not acknowledge the sandbox test. Check the site connection and try again.',
-    ][sanitize_key($_GET['monitor_notice'] ?? '')] ?? '';
+        'test' => 'Sandbox failure reported. Check Sandbox tests in Mail Monitor.',
+        'unreachable' => 'The monitor did not acknowledge the sandbox test. Check the connection and try again.',
+    ][$noticeKey] ?? '';
     ?>
-    <div class="wrap" style="max-width: 760px">
-    <h1>Mail Monitor</h1>
-    <?php if ($notice): ?><div class="notice notice-info"><p><?php echo esc_html($notice); ?></p></div><?php endif; ?>
-    <?php if (!function_exists('wp_mail_smtp')): ?><div class="notice notice-warning"><p>Activate WP Mail SMTP to monitor its mail connections.</p></div><?php endif; ?>
-    <section class="card" style="max-width: none" aria-labelledby="monitor-connection-heading">
-    <h2 id="monitor-connection-heading">Site connection</h2>
-    <?php if (ready($config)): ?>
-    <p>Site ID <code><?php echo esc_html($config['site']); ?></code></p>
-    <?php else: ?>
-    <p>Waiting for automatic registration. If this persists, check the server provisioning settings.</p>
-    <?php endif; ?>
-    </section>
-    <?php if (ready($config)): ?>
-    <section class="card" style="max-width: none" aria-labelledby="monitor-test-heading">
-    <h2 id="monitor-test-heading">Sandbox test</h2>
-    <p>Send a simulated failure to the dashboard to verify reporting for this site.</p>
-    <form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>">
-    <?php wp_nonce_field('candid_mail_monitor'); ?>
-    <input type="hidden" name="action" value="candid_mail_monitor">
-    <button class="button" name="operation" value="test">Simulate mail failure</button>
-    </form>
-    </section>
-    <?php endif; ?>
+    <style>
+        .cmm-screen{max-width:68rem;color:#17243a}
+        .cmm-screen h1{padding:0;margin:0;font-size:clamp(1.9rem,4vw,2.65rem);line-height:1.1;letter-spacing:-.05em;font-weight:720}
+        .cmm-screen h2,.cmm-screen p{margin:0}
+        .cmm-screen h2{font-size:1.15rem;line-height:1.25}
+        .cmm-screen p{font-size:.9rem}
+        .cmm-screen .cmm-heading{padding:1.35rem 0 1.1rem}
+        .cmm-screen .cmm-heading p{margin-top:.45rem;color:#506078}
+        .cmm-screen .cmm-connection{padding:clamp(1rem,3vw,1.6rem);border-radius:.8rem;background:#142641;color:#fff}
+        .cmm-screen .cmm-connection h2{color:inherit}
+        .cmm-screen .cmm-connection p{color:#d7e4f6;margin-top:.45rem}
+        .cmm-screen .cmm-connection-head{display:flex;justify-content:space-between;align-items:center;gap:.6rem;flex-wrap:wrap}
+        .cmm-screen .cmm-status{background:#d9f4e7;color:#14553f;padding:.2rem .55rem;border-radius:10rem;font-size:.75rem;font-weight:700}
+        .cmm-screen .cmm-pending{background:#fff0cc;color:#604300}
+        .cmm-screen .cmm-site-id{display:flex;gap:.55rem 1rem;align-items:center;flex-wrap:wrap;margin:1rem 0 0;padding-top:.85rem;border-top:1px solid #ffffff37}
+        .cmm-screen .cmm-site-id dt{color:#d7e4f6;font-size:.85rem}
+        .cmm-screen .cmm-site-id dd{margin:0;min-width:0;overflow-wrap:anywhere}
+        .cmm-screen .cmm-site-id code{color:#fff;background:#ffffff14;border-radius:.3rem;padding:.2rem .4rem;user-select:all}
+        .cmm-screen .cmm-test{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.8rem;padding:clamp(1rem,3vw,1.6rem);margin-top:.85rem;background:#fff;border:1px solid #d6dfeb;border-radius:.8rem}
+        .cmm-screen .cmm-test p{margin-top:.35rem;color:#506078;max-width:35rem}
+        .cmm-screen .cmm-test .button{min-height:2.6rem;padding-inline:.85rem}
+        .cmm-screen .cmm-feedback{margin:0 0 .85rem;padding:.6rem .85rem;border:1px solid #eed69e;border-radius:.45rem;background:#fff7e6;color:#654400}
+        .cmm-screen .cmm-success{border-color:#acdcca;background:#e8f6ee;color:#14553f}
+        .cmm-screen .cmm-error{border-color:#e7b5b9;background:#fbeced;color:#8d242c}
+    </style>
+    <div class="wrap cmm-screen">
+        <header class="cmm-heading">
+            <h1>Mail Monitor</h1>
+            <p>Report this site’s mail activity and verify failure reporting.</p>
+        </header>
+        <?php if ($notice): ?>
+            <div class="cmm-feedback <?= $noticeKey === 'test' ? 'cmm-success' : 'cmm-error' ?>" role="status">
+                <p><?= esc_html($notice) ?></p>
+            </div>
+        <?php endif; ?>
+        <?php if (!function_exists('wp_mail_smtp')): ?>
+            <div class="cmm-feedback">
+                <p>Activate WP Mail SMTP to monitor its mail connections.</p>
+            </div>
+        <?php endif; ?>
+        <section class="cmm-connection" aria-labelledby="monitor-connection-heading">
+            <div class="cmm-connection-head">
+                <h2 id="monitor-connection-heading">Site connection</h2>
+                <span class="cmm-status<?= $connected ? '' : ' cmm-pending' ?>"><?= $connected ? 'Configured' : 'Awaiting registration' ?></span>
+            </div>
+            <?php if ($connected): ?>
+                <dl class="cmm-site-id"><dt>Site ID</dt><dd><code><?= esc_html($config['site']) ?></code></dd></dl>
+            <?php else: ?>
+                <p>Registration starts automatically when the server connection is configured.</p>
+            <?php endif; ?>
+        </section>
+        <?php if ($connected): ?>
+            <section class="cmm-test" aria-labelledby="monitor-test-heading">
+                <div>
+                    <h2 id="monitor-test-heading">Sandbox test</h2>
+                    <p>Report a simulated failure to Mail Monitor. This skips delivery of the test message.</p>
+                </div>
+                <form method="post" action="<?= esc_url(admin_url('admin-post.php')) ?>">
+                    <?php wp_nonce_field('candid_mail_monitor'); ?>
+                    <input type="hidden" name="action" value="candid_mail_monitor">
+                    <button class="button button-primary" name="operation" value="test">Simulate mail failure</button>
+                </form>
+            </section>
+        <?php endif; ?>
     </div>
     <?php
 }
